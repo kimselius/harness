@@ -15,6 +15,11 @@ MAX_FIELD_CHARS = 1_000_000
 
 
 def _clip(value: Any) -> Any:
+    if isinstance(value, str) and value.startswith("data:") and ";base64," in value[:100]:
+        # An image sent to the model (--vision). The log records path, type
+        # and hash elsewhere; the pixels are no use here.
+        head = value.split(",", 1)[0]
+        return f"{head},[{len(value) - len(head) - 1} chars omitted]"
     if isinstance(value, str) and len(value) > MAX_FIELD_CHARS:
         return value[:MAX_FIELD_CHARS] + f"...[clipped {len(value) - MAX_FIELD_CHARS}]"
     if isinstance(value, list):

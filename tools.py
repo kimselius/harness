@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import images
 from config import Config
 from session import Session
 from util import ToolError, ToolInterrupted, display_path, resolve_in_workspace
@@ -308,8 +309,31 @@ READ_SCHEMA: dict[str, Any] = {
 }
 
 
+def _read_image(path: Path, cfg: Config, session: Session) -> str | None:
+    """Queue an image file to be shown to the model; None if it is not one."""
+    if not path.is_file():
+        return None
+    with path.open("rb") as handle:
+        mime = images.sniff(handle.read(16))
+    if mime is None:
+        return None
+    label = display_path(cfg.workspace, path)
+    if not cfg.vision:
+        raise ToolError(
+            f"{label} is an image ({mime}), and this model is not set up to see "
+            "images (--vision is off). Do not retry; use shell tools for what "
+            "they can tell you (file, identify, exiftool)."
+        )
+    image = images.check(label, mime, path.read_bytes())
+    session.attachments.append(image)
+    return images.attached_note(image)
+
+
 def tool_read_file(args: dict, cfg: Config, session: Session) -> str:
     path = resolve_in_workspace(cfg.workspace, _require_str(args, "path"))
+    shown = _read_image(path, cfg, session)
+    if shown is not None:
+        return shown
     text = _read_text(path, cfg)
     lines = text.splitlines()
 

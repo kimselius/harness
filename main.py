@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import context
+import images
 import markdown
 import sessions
 import steer
@@ -663,7 +664,7 @@ def print_transcript(agent: Agent, limit: int | None = TRANSCRIPT_TAIL) -> None:
         ui.info(f"… {hidden} earlier messages not shown (/history all for everything)")
     for message in shown:
         role = message.get("role")
-        content = (message.get("content") or "").strip()
+        content = images.text_of(message.get("content")).strip()
         if role == "user":
             # Harness-authored messages are context, not something you typed.
             if content.startswith(("[harness]", "<state>", context.SUMMARY_HEADER)):

@@ -23,6 +23,7 @@ SUITES = [
     "markdown",
     "harness",
     "compaction",
+    "images",
     "cwd",
     "platform",
     "security",

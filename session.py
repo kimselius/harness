@@ -28,6 +28,9 @@ class Session:
     # None. The shell tool caps its timeout to it, so a long wait cannot carry a
     # run far past its deadline.
     deadline: float | None = None
+    # Images produced by this round's tool calls (images.Image), waiting for
+    # the agent to send them in one user message after the round's results.
+    attachments: list[Any] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.root = self.root.resolve()

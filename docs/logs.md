@@ -9,7 +9,9 @@ summary text, and the verbatim `pinned_task` / `pinned_file`), `compaction_error
 `queued: true` for steering, `interrupted` (with `where`:
 `request`/`stream`/`tool`/`turn`), `pasted_code_block`, `llm_error`,
 `max_steps_reached`, `params_dropped`, `reasoning_effort_changed`, and
-`pinned_file` and `pin_skipped` (for `--pin`), and `session_end` (which carries
+`pinned_file` and `pin_skipped` (for `--pin`), `images_attached` (for
+`--vision`: path, type, size and sha256, never the pixels — data URLs in
+`llm_request` are shortened too), and `session_end` (which carries
 the session's token totals, `compactions`, `peak_context_tokens` and
 `context_tokens`). Every field is scrubbed
 of known secrets on the way in.

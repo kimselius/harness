@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import context
+import images
 from util import truncate
 
 SESSION_SUFFIX = ".jsonl"
@@ -236,6 +237,14 @@ def load_history(
 
         elif kind == "interrupted":
             history.append({"role": "user", "content": context.INTERRUPT_NOTE})
+
+        elif kind == "images_attached":
+            # The pictures are not in the log; say where they were, so the
+            # tool results that announced them still make sense.
+            if record.get("images"):
+                history.append(
+                    {"role": "user", "content": images.placeholder(record["images"])}
+                )
 
         elif kind == "pinned_file":
             # --pin-on-resume showed the notes after an earlier resume.

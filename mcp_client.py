@@ -20,6 +20,7 @@ can shadow a built-in.
 from __future__ import annotations
 
 import asyncio
+import base64
 import concurrent.futures
 import contextlib
 import hashlib
@@ -36,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import images
 import mcp_auth
 from mcp_config import McpConfig, ServerSpec
 from toolset import Entry, ToolSet
@@ -87,17 +89,56 @@ def _size(data: str | None) -> str:
     return f"{raw / 1024:.0f} KB" if raw >= 1024 else f"{raw} B"
 
 
-def render_content(blocks: list[Any]) -> str:
+# Called with (mime, base64 data) for image content; returns the text that
+# replaces it when the image will be shown to the model, or None.
+Attach = Callable[[str, str], "str | None"]
+
+
+class Attacher:
+    """Collects a result's images for --vision, to queue only if the call
+    succeeds (an error result is raised, and its images go nowhere)."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self.pending: list[images.Image] = []
+
+    def __call__(self, mime: str, data: str) -> str | None:
+        try:
+            raw = base64.b64decode(data or "", validate=False)
+        except (ValueError, TypeError):
+            return None
+        try:
+            image = images.check(self.label, mime or "?", raw)
+        except ToolError as exc:
+            return f"[image not shown: {exc}]"
+        self.pending.append(image)
+        return images.attached_note(image)
+
+    def deliver(self, session: Any) -> None:
+        if session is not None and self.pending:
+            session.attachments.extend(self.pending)
+
+
+def _attacher(cfg: Any, label: str) -> Attacher | None:
+    return Attacher(label) if getattr(cfg, "vision", False) else None
+
+
+def render_content(blocks: list[Any], attach: Attach | None = None) -> str:
     """MCP content blocks as text for the model.
 
-    There is no vision path here, so binary content is described rather than
-    dropped silently: the model at least learns that an image came back.
+    Images are shown to the model when `attach` is given (--vision). Otherwise
+    binary content is described rather than dropped silently: the model at
+    least learns that an image came back.
     """
     parts: list[str] = []
     for block in blocks or []:
         kind = getattr(block, "type", None)
         if kind == "text":
             parts.append(block.text)
+        elif kind == "image" and attach is not None and (
+            note := attach(block.mime_type, block.data)
+        ):
+            parts.append(note)
         elif kind in ("image", "audio"):
             parts.append(f"[{block.mime_type} {kind}, {_size(block.data)} — not shown]")
         elif kind == "resource":
@@ -116,20 +157,28 @@ def render_content(blocks: list[Any]) -> str:
     return "\n".join(parts)
 
 
-def render_result(result: Any) -> tuple[str, bool]:
+def render_result(result: Any, attach: Attach | None = None) -> tuple[str, bool]:
     """(text, is_error) for a CallToolResult."""
-    text = render_content(result.content)
+    text = render_content(result.content, attach)
     if not text.strip() and result.structured_content is not None:
         text = json.dumps(result.structured_content, indent=2, ensure_ascii=False)
     return (text if text.strip() else "(no output)"), bool(result.is_error)
 
 
-def render_resource(result: Any) -> str:
+def render_resource(result: Any, attach: Attach | None = None) -> str:
     parts = []
     for item in result.contents:
         text = getattr(item, "text", None)
+        blob = getattr(item, "blob", None)
         if text is not None:
             parts.append(text)
+        elif (
+            attach is not None
+            and blob
+            and (item.mime_type or "").startswith("image/")
+            and (note := attach(item.mime_type, blob))
+        ):
+            parts.append(note)
         else:
             parts.append(f"[{item.mime_type or 'binary'} content, "
                          f"{_size(getattr(item, 'blob', None))} — not shown]")
@@ -763,7 +812,11 @@ class McpRuntime:
 
     def _runner(self, server_name: str, tool: str):
         def run(args: dict, cfg: Any, session: Any, progress=None) -> str:
-            return self.call_tool(server_name, tool, args, progress)
+            attach = _attacher(cfg, f"{server_name}/{tool}")
+            text = self.call_tool(server_name, tool, args, progress, attach)
+            if attach is not None:
+                attach.deliver(session)
+            return text
 
         return run
 
@@ -796,7 +849,11 @@ class McpRuntime:
             server, uri = args.get("server"), args.get("uri")
             if not isinstance(server, str) or not isinstance(uri, str):
                 raise ToolError("server and uri are required strings")
-            return self.read_resource(server, uri)
+            attach = _attacher(cfg, uri)
+            text = self.read_resource(server, uri, attach)
+            if attach is not None:
+                attach.deliver(session)
+            return text
 
         return [Entry(list_schema, list_run, source=RESOURCES),
                 Entry(read_schema, read_run, source=RESOURCES)]
@@ -851,7 +908,8 @@ class McpRuntime:
         return server
 
     def call_tool(self, server_name: str, tool: str, args: dict,
-                  progress: Callable[[str], None] | None = None) -> str:
+                  progress: Callable[[str], None] | None = None,
+                  attach: Attach | None = None) -> str:
         server = self._live(server_name)
         timeout = server.spec.timeout or self.timeout
 
@@ -873,7 +931,7 @@ class McpRuntime:
             raise
         except Exception as exc:
             raise ToolError(f"{server_name}: {_describe(exc)}") from None
-        text, is_error = render_result(result)
+        text, is_error = render_result(result, attach)
         if is_error:
             raise ToolError(text)
         return text
@@ -900,7 +958,8 @@ class McpRuntime:
                             else "no connected MCP server has resources")
         return "\n".join(lines)
 
-    def read_resource(self, server_name: str, uri: str) -> str:
+    def read_resource(self, server_name: str, uri: str,
+                      attach: Attach | None = None) -> str:
         server = self._live(server_name)
         try:
             result = self._call(server.client.read_resource(uri), self.timeout)
@@ -910,7 +969,7 @@ class McpRuntime:
             raise ToolInterrupted() from None
         except Exception as exc:
             raise ToolError(f"{server_name}: {_describe(exc)}") from None
-        return render_resource(result)
+        return render_resource(result, attach)
 
     def prompt_commands(self) -> dict[str, tuple[Server, Any]]:
         """Slash command name -> (server, prompt) for every connected prompt."""

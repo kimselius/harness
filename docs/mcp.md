@@ -141,8 +141,9 @@ Tab completing names and, where the server supports it, argument values.
 
 Resources are offered to the model as two tools, `mcp__list_resources` and
 `mcp__read_resource`, added only when a connected server has any. Results are
-text: an image, audio or binary resource is described (`[image/png image, 48 KB —
-not shown]`), since there is no vision path here.
+text: audio and binary resources are described (`[image/png image, 48 KB — not
+shown]`). Images are described the same way unless `--vision` is on, in which case
+they are shown to the model (see [Images](tools.md#images---vision)).
 
 When a server changes its tool list mid-session, the model sees the new list on its
 next request. A server whose tool definitions differ from what it advertised on the

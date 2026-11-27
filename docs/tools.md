@@ -5,7 +5,8 @@
   capped at 900s). Harness credentials (`OPENAI_*`, `HARNESS_*`, `ANTHROPIC_*`) are
   stripped from the child environment.
 - **read_file** — line-numbered text with `offset`/`limit` paging; refuses binaries
-  and files over 20 MB.
+  and files over 20 MB. With `--vision`, a PNG, JPEG, GIF or WebP image is shown
+  to the model instead (see below).
 - **write_file** — create or overwrite, parent directories created automatically.
 - **edit_file** — exact substring find/replace. Fails if `old_string` is missing or
   ambiguous unless `replace_all` is set, so edits can't land in the wrong place.
@@ -16,6 +17,31 @@ workspace.
 With MCP enabled, servers add their own tools next to these, as
 `mcp__<server>__<tool>` — see [MCP](mcp.md). The four above are always first and
 cannot be replaced.
+
+## Images (`--vision`)
+
+`--vision` (or `HARNESS_VISION=1`) is for models that accept images. It is off by
+default, because an OpenAI-compatible server cannot be asked whether a model
+supports them. With it on, `read_file` on an image (detected by its first bytes,
+not its extension) returns `image attached below: shot.png (image/png, 48 KB)`,
+and the picture follows in a user message once every tool result of that round is
+in. It has to come after them: these APIs accept images only in user messages,
+and tool results must directly follow the call that asked for them. The
+environment block tells the model that reading an image shows it.
+
+- Images over 5 MB are refused with a suggestion to make a smaller copy with a
+  shell tool; there is no resizing in the harness.
+- In the token estimate an image costs a flat ~1000 tokens, not its base64 size,
+  so one screenshot does not set off compaction.
+- At compaction, images in the summarized part simply go; the summarizer sees
+  `[image]`. Images in the kept tail stay.
+- The session log never holds the pixels: data URLs are shortened, and an
+  `images_attached` event records each image's path, type, size and sha256. A
+  resumed session gets a note where the images were, not the images.
+- MCP tools and resources that return image content use the same path.
+
+Without `--vision`, reading an image fails with a message saying it is an image
+and the model cannot see it here, so the model stops trying.
 
 ## Two path rules, and the state block
 

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import context
+import images
 import markdown
 import ui
 from config import Config
@@ -507,8 +508,8 @@ class Agent:
     def _tail_start(self) -> int:
         """Index of the first message after the compaction summary (1 if none)."""
         for i, message in enumerate(self.history):
-            if message.get("role") == "user" and (
-                message.get("content") or ""
+            if message.get("role") == "user" and images.text_of(
+                message.get("content")
             ).startswith(context.SUMMARY_HEADER):
                 return i + 1
         return 1
@@ -523,10 +524,14 @@ class Agent:
         message always has to stay.
         """
         def oversized(roles: tuple[str, ...]) -> list[tuple[int, int]]:
+            # Text only: a message carrying images is dropped whole if it has
+            # to go, never cut in the middle of its base64.
             return [
-                (len(m.get("content") or ""), i)
+                (len(m["content"]), i)
                 for i, m in enumerate(self.history)
-                if m.get("role") in roles and len(m.get("content") or "") > floor * 2
+                if m.get("role") in roles
+                and isinstance(m.get("content"), str)
+                and len(m["content"]) > floor * 2
             ]
 
         candidates = oversized(("tool",)) or oversized(("user", "assistant"))
@@ -701,6 +706,7 @@ class Agent:
                     self.history.append(self._unrun(call, step, CUT_OFF_NOTE))
                 continue
 
+            self.session.attachments.clear()
             for call in reply.tool_calls:
                 if self.interrupted:
                     # Don't start the remaining calls of an interrupted round, but
@@ -713,6 +719,7 @@ class Agent:
                     continue
                 calls += 1
                 self.history.append(self._run_tool(call, step))
+            self._attach_images(step)
             if self.interrupted:
                 self.note_interrupt("tool")
                 return self._finish(INTERRUPTED, final_text, step, calls)
@@ -795,6 +802,27 @@ class Agent:
         self.log.event("deadline_reached", limit=limit, elapsed=round(elapsed, 1))
         self.history.append({"role": "user", "content": deadline_note(limit)})
         return True
+
+    def _attach_images(self, step: int) -> None:
+        """Send the round's images in one user message, after all its results.
+
+        Tool results must directly follow the assistant message that asked for
+        them, and they cannot carry images, so this is the earliest legal spot.
+        The log gets what was sent, not the base64; replay puts a placeholder
+        here.
+        """
+        queued, self.session.attachments = self.session.attachments, []
+        if not queued:
+            return
+        self.history.append(images.message(queued))
+        self.log.event(
+            "images_attached",
+            step=step,
+            images=[
+                {"label": i.label, "mime": i.mime, "bytes": len(i.data), "sha256": i.sha256}
+                for i in queued
+            ],
+        )
 
     # -- tool dispatch -----------------------------------------------------
     def _unrun(self, call: dict[str, Any], step: int, content: str) -> dict[str, Any]:

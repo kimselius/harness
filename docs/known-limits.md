@@ -11,8 +11,9 @@
 - `--max-seconds` is checked between tool rounds, not inside one. A shell
   command's timeout is capped at the time left (never below 5s), but an MCP call
   or a model request already in flight runs to its own timeout.
-- MCP results are text. Images, audio and binary resources are described, not
-  shown, because the harness has no vision path.
+- Images reach the model only with `--vision`, and only PNG, JPEG, GIF and WebP
+  up to 5 MB; nothing is resized. MCP audio and other binary content is
+  described, not shown. A resumed session does not get its images back.
 - MCP resource subscriptions are not used: a turn-based loop has nothing to consume
   update events between turns. `mcp__read_resource` reads the current state.
 - A run never logs in interactively. An OAuth server whose refresh token has been

@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import images
+
 # Starting guess, replaced by measured values once usage comes back.
 DEFAULT_CHARS_PER_TOKEN = 3.6
 MIN_CHARS_PER_TOKEN = 1.5
@@ -93,6 +95,16 @@ RESUME_NOTE = (
 )
 
 
+def _message_chars(message: dict[str, Any]) -> int:
+    """Serialized size, with each image at a fixed cost instead of its base64."""
+    content = message.get("content")
+    pictures = images.count(content)
+    if not pictures:
+        return len(json.dumps(message, default=str))
+    rest = [p for p in content if not (isinstance(p, dict) and p.get("type") == "image_url")]
+    return len(json.dumps({**message, "content": rest}, default=str)) + pictures * images.IMAGE_CHARS
+
+
 class TokenMeter:
     """Character-based token estimator, calibrated from server usage reports."""
 
@@ -109,7 +121,7 @@ class TokenMeter:
 
     @staticmethod
     def chars(messages: list[dict[str, Any]]) -> int:
-        return sum(len(json.dumps(m, default=str)) for m in messages)
+        return sum(_message_chars(m) for m in messages)
 
     def request_chars(self, messages: list[dict[str, Any]]) -> int:
         """Characters actually put on the wire: messages plus tool schemas."""
@@ -170,7 +182,7 @@ def render_transcript(
     lines: list[str] = []
     for message in messages:
         role = message.get("role", "?")
-        content = (message.get("content") or "").strip()
+        content = images.text_of(message.get("content")).strip()
         if role == "tool":
             body = content[:tool_chars]
             if len(content) > tool_chars:
@@ -224,6 +236,8 @@ def first_task(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
         if message.get("role") != "user":
             continue
         content = message.get("content") or ""
+        if not isinstance(content, str):  # images the harness attached
+            continue
         if content.startswith(HARNESS_PREFIXES) or not content.strip():
             continue
         return message

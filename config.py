@@ -124,6 +124,8 @@ class Config:
     # A workspace file re-shown verbatim after every compaction (--pin).
     pin: Path | None = None
     pin_on_resume: bool = False
+    # Send images to the model (read_file on an image, MCP image content).
+    vision: bool = False
     # MCP. Off unless MCP_ENABLED is set; see mcp_client.py.
     mcp_enabled: bool = False
     mcp_config: Path = field(default_factory=lambda: BASE_DIR / "mcp.json")
@@ -205,6 +207,11 @@ class Config:
                 f"{self.pin_label} is shown to you again after every context "
                 "compaction, when older history is replaced by a summary. Keep your "
                 "working notes, decisions and progress there, so they survive it."
+            )
+        if self.vision:
+            parts.append(
+                "read_file on a PNG, JPEG, GIF or WebP image shows you the image "
+                "itself, in a message after the tool results."
             )
         return "".join(f"{part}\n" for part in parts)
 
@@ -471,6 +478,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also show the --pin file once when a session is resumed.",
     )
     p.add_argument(
+        "--vision",
+        action="store_true",
+        default=_env_flag("HARNESS_VISION"),
+        help=(
+            "The model accepts images: read_file on an image (and MCP image "
+            "results) sends the picture. Off by default; there is no way to ask "
+            "an OpenAI-compatible server whether a model supports it."
+        ),
+    )
+    p.add_argument(
         "--no-stream",
         action="store_true",
         help="Disable response streaming.",
@@ -705,6 +722,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
         quiet=args.quiet,
         pin=pin,
         pin_on_resume=bool(args.pin_on_resume and pin),
+        vision=bool(args.vision),
         mcp_enabled=mcp_enabled(args),
         mcp_config=anchor(args.mcp_config),
         mcp_state_dir=anchor(args.mcp_state_dir),
