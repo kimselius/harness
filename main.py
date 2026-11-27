@@ -77,6 +77,21 @@ def exit_code(outcome: Outcome) -> int:
     return EXIT_CODES.get(outcome.status, 1)
 
 
+def end_stats(agent: Agent) -> dict:
+    """Token totals plus how hard the run pushed the context window.
+
+    A driver deciding whether a task should have been split needs the last
+    three: how often history was compacted, and the largest prompt against the
+    window it had to fit in.
+    """
+    return {
+        **agent.session.totals(),
+        "compactions": agent.compactions,
+        "peak_context_tokens": agent.peak_context(),
+        "context_tokens": agent.cfg.context_tokens,
+    }
+
+
 def write_result(cfg: Config, agent: Agent, code: int) -> None:
     """Record how the run ended, for a script that should not parse stdout.
 
@@ -96,7 +111,7 @@ def write_result(cfg: Config, agent: Agent, code: int) -> None:
         "error": outcome.error,
         "session": agent.log.session_id,
         "label": cfg.label,
-        **agent.session.totals(),
+        **end_stats(agent),
     }
     body = json.dumps(
         cfg.redactor().scrub_log(payload), ensure_ascii=False, indent=2, default=str
@@ -687,6 +702,10 @@ def restore(agent: Agent) -> dict:
         tokens=agent.used_tokens(),
         **stats,
     )
+    # After the event: replay puts RESUME_NOTE where session_restored is, and
+    # the notes after it, in the same order as here.
+    if history:
+        agent.pin_on_resume()
     return stats
 
 
@@ -734,7 +753,7 @@ def fail_oneshot(cfg: Config, agent: Agent, log: Logbook, message: str) -> int:
     ui.error(f"! {message}")
     agent.outcome = Outcome(status=ERROR, error=message)
     log.event("session_end", mode="oneshot", status=ERROR, exit_code=1,
-              error=message, **agent.session.totals())
+              error=message, **end_stats(agent))
     write_result(cfg, agent, 1)
     return 1
 
@@ -778,7 +797,7 @@ def session(cfg: Config, args, log: Logbook, agent: Agent) -> int:
         outcome = run_turn(agent, oneshot)
         code = exit_code(outcome)
         log.event("session_end", mode="oneshot", status=outcome.status,
-                  exit_code=code, **agent.session.totals())
+                  exit_code=code, **end_stats(agent))
         write_result(cfg, agent, code)
         return code
     if not interactive:
@@ -790,7 +809,7 @@ def session(cfg: Config, args, log: Logbook, agent: Agent) -> int:
             "A terminal is required for the interactive prompt."
         )
         log.event("session_end", mode="oneshot", status=ERROR,
-                  exit_code=1, **agent.session.totals())
+                  exit_code=1, **end_stats(agent))
         agent.outcome = Outcome(status=ERROR, error="no prompt and stdin is not a tty")
         write_result(cfg, agent, 1)
         return 1
@@ -865,7 +884,7 @@ def session(cfg: Config, args, log: Logbook, agent: Agent) -> int:
 
     code = EXIT_SIGTERM if _SIGNAL is not None else 0
     log.event("session_end", mode="interactive", messages=len(agent.history),
-              exit_code=code, **agent.session.totals())
+              exit_code=code, **end_stats(agent))
     ui.info(f"session total: {agent.session.totals_line()}")
     ui.info("bye")
     write_result(cfg, agent, code)

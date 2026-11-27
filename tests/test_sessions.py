@@ -472,6 +472,57 @@ def test_replay_tracks_every_history_change(tmp: Path, base_url: str) -> None:
     check("pairing valid throughout", pairing_ok(agent.history))
 
 
+def test_pin_replay_and_resume(tmp: Path, base_url: str) -> None:
+    """A pinned notes file in a compaction, and --pin-on-resume, replay exactly."""
+    print("--pin across resume")
+    import main as cli
+
+    mock_server.set_script([("summary of the work", [])])
+    agent = make_agent(tmp / "pinres", base_url,
+                       ["--context-tokens", "8000", "--pin", "notes.md",
+                        "--pin-on-resume"])
+    notes = agent.cfg.workspace / "notes.md"
+    notes.write_text("step 3 of 5 done")
+    bulk = [{"role": "user", "content": f"task {i} " + "x" * 3000} for i in range(6)]
+    agent.history = list(bulk)
+    for message in bulk:
+        agent.log.event("user_message", content=message["content"])
+    agent.compact(reason="test")
+    live = [m["content"] for m in agent.history]
+    check("notes pinned live", live[1].startswith(context.PINNED_FILE_PREFIX), live[1][:40])
+
+    history, stats = sessions.load_history(agent.cfg.log_path, 6000, 250)
+    check("replay matches, notes included",
+          [m["content"] for m in history] == live,
+          f"{[m['content'][:20] for m in history]}")
+
+    notes.write_text("step 4 of 5 done")
+    cli.restore(agent)
+    check("resume shows the notes after the resume note",
+          agent.history[-2]["content"] == context.RESUME_NOTE
+          and agent.history[-1]["content"].endswith("step 4 of 5 done"),
+          agent.history[-1]["content"][-60:])
+    after_first = [m["content"] for m in agent.history]
+
+    notes.write_text("step 5 of 5 done")
+    stats = cli.restore(agent)
+    contents = [m["content"] for m in agent.history]
+    check("second resume replays the first pin exactly",
+          contents[: len(after_first)] == after_first,
+          f"{len(contents)} vs {len(after_first)}")
+    check("and adds the current notes",
+          contents[-1].endswith("step 5 of 5 done"), contents[-1][-40:])
+    check("compaction still applied", stats["compactions_applied"] == 1, str(stats))
+
+    off = make_agent(tmp / "pinres-off", base_url, ["--pin", "notes.md"])
+    (off.cfg.workspace / "notes.md").write_text("x")
+    off.history = [{"role": "user", "content": "hi"}]
+    off.log.event("user_message", content="hi")
+    cli.restore(off)
+    check("no pin on resume without the flag",
+          off.history[-1]["content"] == context.RESUME_NOTE)
+
+
 def main_() -> int:
     server, base_url = mock_server.start()
     with tempfile.TemporaryDirectory() as raw:
@@ -484,6 +535,7 @@ def main_() -> int:
         test_replay_matches(tmp, base_url)
         test_replay_truncates_with_current_limits(tmp, base_url)
         test_replay_honours_compaction(tmp, base_url)
+        test_pin_replay_and_resume(tmp, base_url)
         test_replay_repairs_killed_session(tmp, base_url)
         test_summarize_listing(tmp, base_url)
         test_resume_appends(tmp, base_url)

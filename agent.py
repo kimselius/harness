@@ -15,6 +15,7 @@ from context import INTERRUPT_NOTE, SUMMARY_FALLBACK, deadline_note, step_limit_
 from llm import LLM
 from logbook import Logbook
 from session import Session
+from tools import _read_text
 from toolset import ToolSet
 from util import ToolError, ToolInterrupted, truncate
 
@@ -191,6 +192,9 @@ class Agent:
         self.meter = context.TokenMeter(self.tools.schemas)
         self._metered_tools = self.tools.version
         self.compactions = 0
+        # Largest request this session, by our estimate. The server-reported
+        # peak is in self.session; this is the fallback when there is no usage.
+        self.peak_estimate = 0
         self.interrupted = False
         self.last_reasoning_tokens: int | None = None
         # How the last turn ended. Set at every exit of run().
@@ -314,9 +318,17 @@ class Agent:
         # The opening request is pinned verbatim ahead of the summary. Everything
         # else about the past is a paraphrase; the job itself must not be.
         pinned = self._pin_task(head)
+        # Read after summarizing: the freshest notes, not the ones from before
+        # a summary request that can take a while.
         summary = self._summarize(head)
+        notes = self._pin_file()
         replacement = context.summary_message(summary or SUMMARY_FALLBACK)
-        self.history = [*([pinned] if pinned else []), replacement, *tail]
+        self.history = [
+            *([pinned] if pinned else []),
+            *([notes] if notes else []),
+            replacement,
+            *tail,
+        ]
 
         self._trim_to_fit()
         after = self.used_tokens()
@@ -333,6 +345,7 @@ class Agent:
             # Recorded verbatim so a replay rebuilds the identical history: the
             # pinned copy is capped, and re-deriving it would use a different cap.
             pinned_task=pinned["content"] if pinned else None,
+            pinned_file=notes["content"] if notes else None,
         )
         ui.info(
             f"⟳ context compacted: {before} → {after} tokens "
@@ -366,6 +379,47 @@ class Agent:
         if note:
             self.log.event("pinned_task_truncated", chars=len(text))
         return {"role": "user", "content": text}
+
+    def _pin_file(self) -> dict[str, Any] | None:
+        """The --pin file as it is right now, or None if there is nothing to show.
+
+        Capped like the pinned task. A missing or unreadable file is not an
+        error: the model may simply not have written it yet.
+        """
+        if self.cfg.pin is None:
+            return None
+        label = self.cfg.pin_label
+        try:
+            text = _read_text(self.cfg.pin, self.cfg)
+        except ToolError as exc:
+            self.log.event("pin_skipped", path=label, reason=str(exc))
+            return None
+        if not text.strip():
+            self.log.event("pin_skipped", path=label, reason="empty")
+            return None
+        budget = max(500, self.cfg.compact_keep_tokens // 3)
+        text, note = truncate(text, int(budget * self.meter.chars_per_token), 10**9)
+        if note:
+            self.log.event("pinned_file_truncated", path=label, chars=len(text))
+        return {"role": "user", "content": context.pinned_file_message(label, text)}
+
+    def pin_on_resume(self) -> bool:
+        """Show the --pin file once after a resume, if configured and readable.
+
+        Logged with its exact content so a later resume replays the same message.
+        """
+        if not self.cfg.pin_on_resume:
+            return False
+        notes = self._pin_file()
+        if notes is None:
+            return False
+        self.history.append(notes)
+        self.log.event("pinned_file", content=notes["content"])
+        return True
+
+    def peak_context(self) -> int:
+        """Largest prompt this session: server-reported if known, else estimated."""
+        return self.session.peak_prompt_tokens or self.peak_estimate
 
     def _summarize(self, head: list[dict[str, Any]]) -> str:
         """Ask the model for a handoff note covering the messages being dropped."""
@@ -542,6 +596,7 @@ class Agent:
         self, status: str, text: str, steps: int, calls: int, error: str | None = None
     ) -> str:
         """Record how the turn ended, then hand the text back as before."""
+        self.session.deadline = None
         self.outcome = Outcome(
             status=status,
             text=text,
@@ -564,6 +619,8 @@ class Agent:
         calls = 0
         step = 0
         started = time.monotonic()
+        limit = self.cfg.max_seconds
+        self.session.deadline = started + limit if limit else None
 
         for step in range(1, self.cfg.max_steps + 1):
             if self._past_deadline(started):
@@ -583,7 +640,9 @@ class Agent:
             # hidden reasoning, and assembling a tool call whose arguments can be
             # tens of thousands of characters. The ticker covers all of it and
             # only gets out of the way when the reply itself starts printing.
-            waiting = ui.Ticker(f"⟳ step {step} · ~{self.used_tokens()} tokens sent ·")
+            estimate = self.used_tokens()
+            self.peak_estimate = max(self.peak_estimate, estimate)
+            waiting = ui.Ticker(f"⟳ step {step} · ~{estimate} tokens sent ·")
             waiting.start()
             progress = _Progress(waiting, printer, self.cfg.show_thinking)
 
@@ -722,8 +781,9 @@ class Agent:
     def _past_deadline(self, started: float) -> bool:
         """Whether --max-seconds has run out. Checked between steps only.
 
-        A tool already running is not cut short here; `--shell-timeout` bounds
-        that, so the worst case is one command's timeout past the deadline.
+        A tool already running is not cut short here, but the shell tool caps
+        its timeout at the time left (session.deadline), so a long wait ends at
+        the deadline rather than a whole command timeout past it.
         """
         limit = self.cfg.max_seconds
         if not limit:

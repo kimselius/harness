@@ -11,6 +11,21 @@ keeps the recent tail verbatim.
 | `--compact-keep` | 0.25 | fraction kept verbatim as recent history (must be below `--compact-at`) |
 | `--summary-model` | main model | model used to write the summary |
 | `--no-compact` | off | disable compaction entirely |
+| `--pin PATH` | off | a workspace file re-shown verbatim after every compaction |
+| `--pin-on-resume` | off | also show the `--pin` file once when a session is resumed |
+
+**Pinned notes.** The opening request always survives a compaction verbatim;
+everything else becomes a summary. `--pin .bot/notes.md` (or `HARNESS_PIN`) adds a
+second verbatim item: at every compaction the harness reads the file as it is at
+that moment and puts it right after the request, ahead of the summary. The
+environment block tells the model that the file comes back this way, so "keep
+notes on disk" survives a compaction without relying on the model to think of
+re-reading them. A missing or empty file is skipped (logged as `pin_skipped`); a
+large one is capped like the pinned request, at a third of `--compact-keep`. The
+exact text goes into the `compaction` log event, so a resumed session rebuilds the
+same history. `--pin-on-resume` also shows the file once right after `--resume`,
+when the model otherwise starts out not knowing what its notes say. Neither
+changes anything unless set.
 
 **Set `--context-tokens` to what the server actually serves, not what the model
 card claims.** With Ollama the ceiling is `num_ctx` (`OLLAMA_CONTEXT_LENGTH`, or

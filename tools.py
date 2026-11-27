@@ -20,6 +20,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,8 @@ from session import Session
 from util import ToolError, ToolInterrupted, display_path, resolve_in_workspace
 
 MAX_READ_BYTES = 20 * 1024 * 1024
+# Least time a shell call gets when --max-seconds is nearly spent.
+DEADLINE_FLOOR = 5.0
 
 PATH_ARGUMENT = {
     "type": "string",
@@ -171,7 +174,10 @@ SHELL_SCHEMA: dict[str, Any] = {
             "the same way every tool result prints them. Commands get no stdin, "
             "so anything interactive fails at once: pass -y / --yes style flags. "
             "A background job (`cmd &`) must redirect its output to a file, or "
-            "this call waits for it until the timeout."
+            "this call waits for it until the timeout. Every call costs one step "
+            "of a limited budget, however long it runs, so to wait for something "
+            "block in a single call (`until <check>; do sleep 5; done`) with a "
+            "large enough `timeout` rather than checking again over many calls."
         ),
         "parameters": {
             "type": "object",
@@ -197,6 +203,13 @@ def tool_shell(args: dict, cfg: Config, session: Session) -> str:
     timeout = cfg.shell_timeout
     if isinstance(requested, (int, float)) and requested > 0:
         timeout = min(float(requested), cfg.max_shell_timeout)
+    # --max-seconds is checked between steps only; without this a long wait
+    # started just before the deadline would overrun it by its whole timeout.
+    clamped = False
+    if session.deadline is not None:
+        left = max(DEADLINE_FLOOR, session.deadline - time.monotonic())
+        if left < timeout:
+            timeout, clamped = left, True
 
     if not session.cwd.is_dir():
         # The directory was removed underneath us. Fall back to the root *and*
@@ -235,11 +248,14 @@ def tool_shell(args: dict, cfg: Config, session: Session) -> str:
         raise ToolInterrupted(partial=partial.rstrip("\n")) from None
 
     output, notes = _take_cwd(output or "", session)
-    status = (
-        f"timed out after {timeout:g}s (killed)"
-        if timed_out
-        else f"exit code: {proc.returncode}"
-    )
+    if timed_out:
+        status = (
+            f"timed out after {timeout:.0f}s (killed; --max-seconds deadline)"
+            if clamped
+            else f"timed out after {timeout:g}s (killed)"
+        )
+    else:
+        status = f"exit code: {proc.returncode}"
     body = output.rstrip("\n") if output.strip() else "(no output)"
     extra = f" ({'; '.join(notes)})" if notes else ""
     return f"{status} · cwd: {session.cwd_label}{extra}\n--- output ---\n{body}"

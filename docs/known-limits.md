@@ -8,9 +8,9 @@
 - A long-running command's **output** is not streamed: you see a status line with
   its elapsed time, then everything at once when it exits. The system prompt tells
   the model to redirect long jobs to a file and poll.
-- `--max-seconds` is checked between tool rounds, not inside one. A command already
-  running is bounded by `--shell-timeout` instead, so the worst case is one
-  command's timeout past the deadline.
+- `--max-seconds` is checked between tool rounds, not inside one. A shell
+  command's timeout is capped at the time left (never below 5s), but an MCP call
+  or a model request already in flight runs to its own timeout.
 - MCP results are text. Images, audio and binary resources are described, not
   shown, because the harness has no vision path.
 - MCP resource subscriptions are not used: a turn-based loop has nothing to consume

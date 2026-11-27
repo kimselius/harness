@@ -200,6 +200,18 @@ def summary_message(text: str) -> dict[str, Any]:
 HARNESS_PREFIXES = ("[harness]", "<state>", SUMMARY_HEADER)
 
 
+PINNED_FILE_PREFIX = "[harness] pinned file"
+
+
+def pinned_file_message(label: str, text: str) -> str:
+    """The --pin file as re-shown to the model. Starts with a harness prefix, so
+    first_task never mistakes it for the user's request."""
+    return (
+        f"{PINNED_FILE_PREFIX} {label} (your notes, shown again because older "
+        f"history was compacted):\n{text}"
+    )
+
+
 def first_task(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The user's own opening request, if there is one in `messages`.
 

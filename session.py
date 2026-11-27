@@ -22,6 +22,12 @@ class Session:
     tokens_out: int = 0
     tokens_thinking: int = 0
     requests: int = 0
+    # Largest prompt_tokens the server reported for one request.
+    peak_prompt_tokens: int = 0
+    # time.monotonic() at which --max-seconds runs out for the current turn, or
+    # None. The shell tool caps its timeout to it, so a long wait cannot carry a
+    # run far past its deadline.
+    deadline: float | None = None
 
     def __post_init__(self) -> None:
         self.root = self.root.resolve()
@@ -68,6 +74,9 @@ class Session:
         self.requests += 1
         if not usage:
             return
+        prompt = usage.get("prompt_tokens")
+        if isinstance(prompt, int):
+            self.peak_prompt_tokens = max(self.peak_prompt_tokens, prompt)
         for key, field_name in (
             ("prompt_tokens", "tokens_in"),
             ("completion_tokens", "tokens_out"),

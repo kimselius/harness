@@ -120,6 +120,8 @@ def summarize(path: Path) -> dict[str, Any]:
         "turns": 0,
         "tool_calls": 0,
         "compactions": 0,
+        "peak": None,
+        "window": None,
         "first_message": "",
         "interrupted": False,
     }
@@ -144,6 +146,10 @@ def summarize(path: Path) -> dict[str, Any]:
             info["compactions"] += 1
         elif kind == "interrupted":
             info["interrupted"] = True
+        elif kind == "session_end":
+            # The newest run's figures; older logs do not have them.
+            info["peak"] = record.get("peak_context_tokens") or info["peak"]
+            info["window"] = record.get("context_tokens") or info["window"]
     if info["started"] is None:
         info["started"] = info["last"]
     return info
@@ -231,6 +237,11 @@ def load_history(
         elif kind == "interrupted":
             history.append({"role": "user", "content": context.INTERRUPT_NOTE})
 
+        elif kind == "pinned_file":
+            # --pin-on-resume showed the notes after an earlier resume.
+            if record.get("content"):
+                history.append({"role": "user", "content": record["content"]})
+
         elif kind == "max_steps_reached":
             history.append(
                 {
@@ -259,8 +270,10 @@ def load_history(
                     pinned = {"role": "user", "content": pinned_text}
                 else:
                     pinned = context.first_task(history[:cut])
+                notes = record.get("pinned_file")
                 history = [
                     *([pinned] if pinned else []),
+                    *([{"role": "user", "content": notes}] if notes else []),
                     context.summary_message(summary),
                     *tail,
                 ]
@@ -280,6 +293,8 @@ def format_row(info: dict[str, Any]) -> str:
         bits.insert(0, str(info["label"]))
     if info["compactions"]:
         bits.append(f"{info['compactions']} compactions")
+    if info.get("peak") and info.get("window"):
+        bits.append(f"peak {info['peak'] / info['window']:.0%} of context")
     if info["interrupted"]:
         bits.append("interrupted")
     detail = ", ".join(bits)

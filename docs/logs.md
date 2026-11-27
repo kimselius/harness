@@ -3,13 +3,15 @@
 One JSON object per line, with `ts`, `session`, `seq`, `type`. Types:
 `session_start`, `session_resumed`, `session_restored`, `user_message`, `llm_request` (full message array sent),
 `llm_response` (content, tool calls, usage), `tool_call`, `tool_result` (full
-output, duration, truncation flag), `compaction` (token counts before/after plus
-the summary text), `compaction_error`, `compaction_skipped`, `message_shrunk`,
+output, duration, truncation flag), `compaction` (token counts before/after, the
+summary text, and the verbatim `pinned_task` / `pinned_file`), `compaction_error`, `compaction_skipped`, `message_shrunk`,
 `history_trimmed`, `history_repaired`, `cwd_set`, `user_message` with
 `queued: true` for steering, `interrupted` (with `where`:
 `request`/`stream`/`tool`/`turn`), `pasted_code_block`, `llm_error`,
 `max_steps_reached`, `params_dropped`, `reasoning_effort_changed`, and
-`session_end` (which carries the session's token totals). Every field is scrubbed
+`pinned_file` and `pin_skipped` (for `--pin`), and `session_end` (which carries
+the session's token totals, `compactions`, `peak_context_tokens` and
+`context_tokens`). Every field is scrubbed
 of known secrets on the way in.
 
 `llm_request`/`llm_response` carry `purpose`: `turn` for normal calls,

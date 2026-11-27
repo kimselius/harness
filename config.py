@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import sessions
-from util import Redactor
+from util import Redactor, ToolError, display_path, resolve_in_workspace
 
 # Env vars that must not leak into shell commands the model runs.
 SECRET_ENV_PREFIXES = ("OPENAI_", "HARNESS_", "ANTHROPIC_")
@@ -121,6 +121,9 @@ class Config:
     label: str | None  # free-text tag for finding a run in a pipeline
     result_file: Path | None
     quiet: bool
+    # A workspace file re-shown verbatim after every compaction (--pin).
+    pin: Path | None = None
+    pin_on_resume: bool = False
     # MCP. Off unless MCP_ENABLED is set; see mcp_client.py.
     mcp_enabled: bool = False
     mcp_config: Path = field(default_factory=lambda: BASE_DIR / "mcp.json")
@@ -180,7 +183,7 @@ class Config:
             body = DEFAULT_PROMPT.strip()
         facts = RUNTIME_FACTS.format(
             tools=", ".join(tool_names or BUILTIN_TOOL_NAMES),
-            external=f"{external.rstrip()}\n" if external.strip() else "",
+            external=self._extra_facts(external),
             workspace=self.workspace,
             max_chars=self.max_output_chars,
             max_lines=self.max_output_lines,
@@ -189,6 +192,26 @@ class Config:
             columns=shutil.get_terminal_size(fallback=(80, 24)).columns,
         )
         return f"{body}\n\n{facts}"
+
+    def _extra_facts(self, external: str) -> str:
+        """Optional paragraphs at the end of the environment block.
+
+        Empty when nothing is configured, so the block is exactly what it always
+        was.
+        """
+        parts = [external.rstrip()] if external.strip() else []
+        if self.pin is not None:
+            parts.append(
+                f"{self.pin_label} is shown to you again after every context "
+                "compaction, when older history is replaced by a summary. Keep your "
+                "working notes, decisions and progress there, so they survive it."
+            )
+        return "".join(f"{part}\n" for part in parts)
+
+    @property
+    def pin_label(self) -> str:
+        """The pinned file as the model refers to it: relative to the workspace."""
+        return display_path(self.workspace, self.pin) if self.pin else ""
 
     @property
     def prompt_source(self) -> str:
@@ -294,9 +317,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=_env_float("HARNESS_MAX_SECONDS", 0.0),
         metavar="N",
         help=(
-            "Wall-clock limit for a turn, 0 for none. Checked between tool rounds, "
-            "so a command already running is still bounded by --shell-timeout "
-            "rather than cut off at exactly N seconds."
+            "Wall-clock limit for a turn, 0 for none. Checked between tool rounds; "
+            "a shell command's timeout is also capped at the time left, so a long "
+            "wait ends at the deadline."
         ),
     )
     p.add_argument(
@@ -433,6 +456,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Model used for compaction summaries (default: the main model).",
     )
     p.add_argument(
+        "--pin",
+        default=os.getenv("HARNESS_PIN") or None,
+        metavar="PATH",
+        help=(
+            "A workspace file (e.g. notes the model keeps) shown to the model again, "
+            "verbatim, after every compaction. The model is told so. Off by default."
+        ),
+    )
+    p.add_argument(
+        "--pin-on-resume",
+        action="store_true",
+        default=_env_flag("HARNESS_PIN_ON_RESUME"),
+        help="Also show the --pin file once when a session is resumed.",
+    )
+    p.add_argument(
         "--no-stream",
         action="store_true",
         help="Disable response streaming.",
@@ -548,11 +586,15 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def mcp_enabled(args: argparse.Namespace) -> bool:
     """--mcp / --no-mcp, else MCP_ENABLED from the environment or .env."""
     if args.mcp is not None:
         return bool(args.mcp)
-    return os.getenv("MCP_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    return _env_flag("MCP_ENABLED")
 
 
 def config_from_args(args: argparse.Namespace) -> Config:
@@ -610,6 +652,15 @@ def config_from_args(args: argparse.Namespace) -> Config:
         )
         compact_keep = clamped
 
+    pin = None
+    if args.pin:
+        try:
+            pin = resolve_in_workspace(workspace, args.pin)
+        except ToolError as exc:
+            sys.exit(f"--pin: {exc}")
+    if args.pin_on_resume and pin is None:
+        print("warning: --pin-on-resume has no effect without --pin", file=sys.stderr)
+
     log_dir = anchor(args.log_dir)
     resumed = False
     if args.resume is not None:
@@ -652,6 +703,8 @@ def config_from_args(args: argparse.Namespace) -> Config:
         label=(args.label or "").strip() or None,
         result_file=anchor(args.result_file) if args.result_file else None,
         quiet=args.quiet,
+        pin=pin,
+        pin_on_resume=bool(args.pin_on_resume and pin),
         mcp_enabled=mcp_enabled(args),
         mcp_config=anchor(args.mcp_config),
         mcp_state_dir=anchor(args.mcp_state_dir),

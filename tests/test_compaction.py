@@ -422,6 +422,82 @@ def test_trim_keeps_pinned_and_summary(tmp: Path, base_url: str) -> None:
     check("pairing intact", pairing_ok(agent.history))
 
 
+def test_pin_file(tmp: Path, base_url: str) -> None:
+    """--pin: the notes file comes back verbatim, read at compaction time."""
+    print("--pin notes file")
+    mock_server.reset()
+    mock_server.set_script([("a summary", [])])
+    agent = make_agent(tmp / "pinf", base_url,
+                       ["--context-tokens", "20000", "--pin", ".bot/notes.md"])
+    prompt = agent.cfg.system_prompt()
+    check("the model is told about the file",
+          ".bot/notes.md is shown to you again" in prompt, prompt[-400:])
+    plain = make_agent(tmp / "pinf-off", base_url, ["--context-tokens", "20000"])
+    check("no mention without --pin", "shown to you again" not in plain.cfg.system_prompt())
+
+    def fill() -> None:
+        agent.history = [{"role": "user", "content": "Do the 19 items."}]
+        for n in range(1, 15):
+            agent.history.append({"role": "assistant", "content": f"Item {n} done."})
+            agent.history.append({"role": "user", "content": "noise " + "x" * 2000})
+
+    # Missing file: compaction works as before, the skip is logged.
+    fill()
+    agent.compact(reason="test")
+    check("missing file adds nothing",
+          not any(context.PINNED_FILE_PREFIX in (m.get("content") or "")
+                  for m in agent.history))
+    check("skip logged", any(r["type"] == "pin_skipped" for r in records(agent)))
+
+    notes = agent.cfg.workspace / ".bot" / "notes.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("old notes")
+    fill()
+    notes.write_text("- items 1-14 done\n- next: 15")  # written just before compacting
+    agent.compact(reason="test")
+    hist = [m.get("content") or "" for m in agent.history]
+    check("task first", hist[0] == "Do the 19 items.", hist[0][:40])
+    check("notes second, current content",
+          hist[1].startswith(context.PINNED_FILE_PREFIX)
+          and hist[1].endswith("- items 1-14 done\n- next: 15"), hist[1][:120])
+    check("summary third", hist[2].startswith(context.SUMMARY_HEADER), hist[2][:40])
+    event = [r for r in records(agent) if r["type"] == "compaction"][-1]
+    check("exact text logged", event.get("pinned_file") == hist[1])
+    check("notes are not mistaken for the task",
+          context.first_task(agent.history[1:2]) is None)
+
+    # A second compaction replaces the old copy rather than stacking them.
+    notes.write_text("- items 1-18 done")
+    for n in range(15, 19):
+        agent.history.append({"role": "assistant", "content": f"Item {n} done."})
+        agent.history.append({"role": "user", "content": "noise " + "x" * 2000})
+    agent.compact(reason="test")
+    pins = [m["content"] for m in agent.history
+            if (m.get("content") or "").startswith(context.PINNED_FILE_PREFIX)]
+    check("one copy after a second compaction", len(pins) == 1, str(len(pins)))
+    check("and it is the new content", pins and pins[0].endswith("1-18 done"))
+    check("task still first", agent.history[0]["content"] == "Do the 19 items.")
+
+    notes.write_text("NOTE " * 20000)
+    fill()
+    agent.compact(reason="test")
+    pinned = agent.history[1]["content"]
+    check("a huge notes file is capped",
+          pinned.startswith(context.PINNED_FILE_PREFIX) and len(pinned) < 100000 * 0.5,
+          str(len(pinned)))
+    check("cap logged", any(r["type"] == "pinned_file_truncated" for r in records(agent)))
+
+
+def test_pin_outside_workspace(tmp: Path) -> None:
+    print("--pin outside the workspace")
+    try:
+        common.make_config(tmp / "pin-out", None, ["--pin", "/etc/passwd"])
+    except SystemExit as exc:
+        check("refused at startup", "--pin" in str(exc), str(exc))
+    else:
+        check("refused at startup", False, "accepted")
+
+
 def main() -> int:
     server, base_url = mock_server.start()
     with tempfile.TemporaryDirectory() as raw:
@@ -439,6 +515,8 @@ def main() -> int:
         test_task_survives_compaction(tmp, base_url)
         test_progress_reporting(tmp, base_url)
         test_warns_when_compaction_did_not_help(tmp, base_url)
+        test_pin_file(tmp, base_url)
+        test_pin_outside_workspace(tmp)
     server.shutdown()
     return common.report()
 

@@ -45,9 +45,27 @@ when the run ends, including when it fails, so a driver never parses stdout:
   "text": "Planned 5 sections covering …",
   "steps": 4, "tool_calls": 7,
   "session": "20261102-141233-9ad41c", "label": "planning", "error": null,
-  "tokens_in": 38210, "tokens_out": 2904, "tokens_thinking": 0, "requests": 4
+  "tokens_in": 38210, "tokens_out": 2904, "tokens_thinking": 0, "requests": 4,
+  "compactions": 0, "peak_context_tokens": 14820, "context_tokens": 32000
 }
 ```
+
+The last three say how hard the run pushed the context window: how many times the
+history was compacted, the largest prompt sent (as reported by the server, or the
+harness's estimate if it reports no usage), and the window it had to fit in. A step
+that compacts several times, or peaks near the window, is a candidate for
+splitting. The same three fields are in the `session_end` log event, and
+`--sessions` shows the peak as a percentage.
+
+**Steps are model rounds, not time.** `--max-steps` counts requests to the model;
+a shell call that blocks for ten minutes costs one step, the same as `ls`. So the
+cheap way to wait for something is a single blocking call
+(`until test -f done.flag; do sleep 5; done` with a large `timeout`, up to
+`--max-shell-timeout`), not a check repeated over many steps. The shell tool's
+description tells the model so. Nothing is exempt from the count: it is what stops
+a model stuck in a polling loop. Time is bounded by `--max-seconds`, and a shell
+call's timeout is capped at whatever is left of it, so a long wait cannot carry the
+run past its deadline.
 
 `status` is one of `ok`, `error`, `max_steps`, `timeout`, `interrupted`. The file
 is written atomically and scrubbed like the session log, since it is another

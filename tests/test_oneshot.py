@@ -172,6 +172,7 @@ def test_quiet(tmp: Path, base_url: str) -> None:
 RESULT_KEYS = {
     "status", "exit_code", "text", "steps", "tool_calls", "error", "session",
     "label", "tokens_in", "tokens_out", "tokens_thinking", "requests",
+    "compactions", "peak_context_tokens", "context_tokens",
 }
 
 
@@ -199,6 +200,13 @@ def test_result_file(tmp: Path, base_url: str) -> None:
           str(payload["session"]))
     check("token totals present", payload["tokens_in"] > 0, str(payload["tokens_in"]))
     check("no error", payload["error"] is None, str(payload["error"]))
+    check("compactions counted", payload["compactions"] == 0, str(payload["compactions"]))
+    check("peak is the server-reported prompt size",
+          payload["peak_context_tokens"] == 11, str(payload["peak_context_tokens"]))
+    # The user's .env may set the window; only its presence is the contract.
+    check("window recorded",
+          isinstance(payload["context_tokens"], int) and payload["context_tokens"] >= 2000,
+          str(payload["context_tokens"]))
     mode = out.stat().st_mode & 0o777
     check("private file", mode == 0o600, oct(mode))
     check("no leftover temp file", not out.with_name(out.name + ".tmp").exists())
@@ -341,6 +349,33 @@ def test_exit_code_mapping() -> None:
         cli._SIGNAL = saved
 
 
+def test_deadline_caps_shell_timeout(tmp: Path, base_url: str) -> None:
+    """A long wait must not carry the run a whole shell timeout past --max-seconds."""
+    print("--max-seconds caps a long shell call")
+    mock_server.set_script([("", [("shell", {"command": "sleep 60", "timeout": 600})])])
+    started = time.monotonic()
+    result = run(tmp / "clamp", base_url, "-p", "wait for it", "--max-seconds", "2",
+                 "--max-shell-timeout", "900")
+    took = time.monotonic() - started
+    check("exit 4", result.returncode == 4, f"{result.returncode} {result.stderr[-200:]}")
+    check("stopped near the deadline, not after 60s", took < 20, f"{took:.1f}s")
+    records = [json.loads(line)
+               for path in (tmp / "clamp" / "logs").glob("*.jsonl")
+               for line in path.read_text().splitlines() if line.strip()]
+    outputs = [r.get("output") or "" for r in records if r["type"] == "tool_result"]
+    check("the result names the deadline",
+          any("--max-seconds deadline" in o for o in outputs), str(outputs)[:200])
+
+
+def test_peak_fallback(tmp: Path) -> None:
+    print("peak context without server usage")
+    agent = common.make_agent(tmp / "peak")
+    agent.peak_estimate = 1234
+    check("estimate used when the server reported nothing", agent.peak_context() == 1234)
+    agent.session.add_usage({"prompt_tokens": 900}, None)
+    check("server figure preferred", agent.peak_context() == 900)
+
+
 def main_() -> int:
     server, base_url = mock_server.start()
     try:
@@ -355,6 +390,8 @@ def main_() -> int:
             test_result_file(tmp, base_url)
             test_result_file_is_scrubbed(tmp, base_url)
             test_max_seconds(tmp, base_url)
+            test_deadline_caps_shell_timeout(tmp, base_url)
+            test_peak_fallback(tmp)
             test_sigterm(tmp, base_url)
             test_label(tmp, base_url)
     finally:
